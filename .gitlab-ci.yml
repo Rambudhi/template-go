@@ -1,0 +1,121 @@
+stages:
+  - test
+  - build
+
+variables:
+  GO_VERSION: 1.25.0
+  GO_DOCKER_BUILDER: docker.io/golang:${GO_VERSION}
+  KANIKO_EXECUTOR: gcr.io/kaniko-project/executor:debug
+  APP_NAME: template-api
+  APP_IMAGE_REPOSITORY: ${CI_PROJECT_PATH}
+  APP_IMAGE_TAG: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+  APP_REGISTRY_IMAGE: ${CI_REGISTRY_HOST_KANIKO}/${APP_IMAGE_REPOSITORY}
+  APP_CONTAINER_NAME: ${APP_NAME}-${CI_COMMIT_REF_SLUG}
+
+# EXTEND VARIABLES ---------------------------------------
+.go-cache:
+  variables:
+    GOPATH: ${CI_PROJECT_DIR}/.go
+  cache:
+    paths:
+      - .go/pkg/mod/
+    key:
+      files:
+        - go.sum
+
+.go-vars:
+  variables:
+    GO_BUILD_DIR: _build
+
+workflow:
+  rules:
+    - if: $CI_COMMIT_BRANCH == 'main'
+      variables:
+        APP_DEPLOYMENT_TIER: "production"
+        APP_CHART_BRANCH: main
+        APP_ENVIRONMENT_NAME: "production"
+    - if: $CI_COMMIT_BRANCH == 'stg' || $CI_COMMIT_BRANCH == 'staging'
+      variables:
+        APP_DEPLOYMENT_TIER: "staging"
+        APP_CHART_BRANCH: "staging"
+        APP_ENVIRONMENT_NAME: "staging"
+    - if: $CI_COMMIT_BRANCH == 'dev' || $CI_COMMIT_BRANCH == 'develop' || $CI_COMMIT_BRANCH == 'development'
+      variables:
+        APP_DEPLOYMENT_TIER: "development"
+        APP_CHART_BRANCH: main
+        APP_ENVIRONMENT_NAME: "development"
+
+# TEST STAGES --------------------------------------------
+go-test:
+  stage: test
+  image:
+    name: ${GO_DOCKER_BUILDER}
+    pull_policy: if-not-present
+  extends:
+    - .go-vars
+    - .go-cache
+  tags:
+    - docker
+    - build
+    - linux
+  script:
+    - go mod download
+    - go test -count 1 -race -short ./...
+
+# BUILD STAGES -------------------------------------------
+build-go:
+  stage: build
+  image:
+    name: ${GO_DOCKER_BUILDER}
+    pull_policy: if-not-present
+  extends:
+    - .go-vars
+    - .go-cache
+  tags:
+    - docker
+    - build
+    - linux
+  script:
+    - echo "[BUILD] Injecting build information main.VersionCommit using ${CI_COMMIT_SHORT_SHA}"
+    - echo "[BUILD] Injecting build information main.VersionBranch using ${CI_COMMIT_BRANCH}"
+    - go mod download
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build
+      -ldflags "-X main.VersionCommit=${CI_COMMIT_SHORT_SHA} -X main.VersionBranch=${CI_COMMIT_BRANCH}"
+      -o ${GO_BUILD_DIR}/app .
+  artifacts:
+    paths:
+      - ${GO_BUILD_DIR}
+    expire_in: 1 hour
+
+build-docker-image-push:
+  stage: build
+  needs: ["build-go"]
+  image:
+    name: ${KANIKO_EXECUTOR}
+    pull_policy: if-not-present
+    entrypoint: [""]
+  tags:
+    - docker
+    - build
+    - linux
+  rules:
+    - if: $CI_MERGE_REQUEST_IID
+      when: never
+    - when: on_success
+  variables:
+    DOCKERFILE: shrine/Dockerfile.base
+  before_script:
+    - echo "[PRE] Setting up Kaniko authentication for ${CI_REGISTRY_HOST_KANIKO}"
+    - mkdir -p /kaniko/.docker
+    - echo "{\"auths\":{\"$CI_REGISTRY_HOST_KANIKO\":{\"username\":\"$CI_REGISTRY_USER\",\"password\":\"$CI_REGISTRY_PASSWORD\"}}}" > /kaniko/.docker/config.json
+  script:
+    - 'echo "Building image ${APP_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG} using Kaniko with Dockerfile: ${DOCKERFILE}"'
+    - /kaniko/executor
+      --context "${CI_PROJECT_DIR}"
+      --dockerfile "${CI_PROJECT_DIR}/${DOCKERFILE}"
+      --destination "${APP_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
+      --destination "${APP_REGISTRY_IMAGE}:${CI_COMMIT_REF_SLUG}-latest"
+      --cache=true
+      --cache-ttl=24h
+      --insecure
+      --skip-tls-verify

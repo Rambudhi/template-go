@@ -1,0 +1,15 @@
+FROM alpine:3.13
+
+RUN apk add --no-cache tzdata curl
+
+WORKDIR /container
+
+ENV TZ=Asia/Jakarta
+ENV ZONEINFO=/zoneinfo.zip
+
+RUN addgroup --system --gid 1001 application \
+  && adduser --system -H -h /app --uid 1001 -G application application
+
+COPY _build/ ./
+
+ENTRYPOINT ["/container/app"]

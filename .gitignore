@@ -1,0 +1,18 @@
+.idea/
+
+logs
+.vscode
+.DS_Store
+
+# Local configs
+.env
+shell.nix
+Session.vim
+
+samples/
+
+gcs.json
+*.xlsx
+
+# Build Directory
+bin

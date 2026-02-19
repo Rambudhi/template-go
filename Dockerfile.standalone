@@ -1,0 +1,21 @@
+FROM golang:1.25.0 as build
+
+WORKDIR /build
+COPY . .
+
+ARG APP_TAG="unknown"
+ARG APP_BRANCH="unknown"
+
+RUN \
+  go mod download && \
+  make GIT_BRANCH=${APP_BRANCH} GIT_COMMIT=${APP_TAG}
+
+FROM alpine:3.13
+
+COPY --from=build /usr/local/go/lib/time/zoneinfo.zip /
+ENV TZ=Asia/Jakarta
+ENV ZONEINFO=/zoneinfo.zip
+
+COPY --from=build /build/bin/app /app
+
+ENTRYPOINT ["/app"]
